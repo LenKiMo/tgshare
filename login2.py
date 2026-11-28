@@ -23,10 +23,30 @@ async def main():
     client = TelegramClient(str(BASE / cfg["session_name"]), int(cfg["api_id"]), cfg["api_hash"])
     await client.connect()
     if await client.is_user_authorized():
-        me = await client.get_me()
-        print(f"ALREADY_LOGGED_IN: {me.first_name} @{me.username} (id={me.id})")
-        return
-    phone = sys.argv[1] if len(sys.argv) > 1 else (PHONE or input("手机号(带国家码): ").strip())
+        # 本地 session 里有 key 不代表 key 还有效（AuthKeyDuplicated 后 key 已永久作废，
+        # 但 is_user_authorized() 仍返回 True）—— 必须做一次真实往返校验。
+        try:
+            me = await client.get_me()
+            print(f"ALREADY_LOGGED_IN: {me.first_name} @{me.username} (id={me.id})")
+            return
+        except Exception as e:
+            print(f"本地会话已失效（{type(e).__name__}）→ 需要重新登录", flush=True)
+            await client.disconnect()
+            for ext in ("", "-journal", "-wal", "-shm"):
+                p = Path(str(BASE / cfg["session_name"]) + ext)
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            print("已删除废 session，重新建立连接...", flush=True)
+            client = TelegramClient(str(BASE / cfg["session_name"]), int(cfg["api_id"]), cfg["api_hash"])
+            await client.connect()
+    phone = ""
+    while not phone:
+        phone = input("手机号(带国家码，如 +8613800138000): ").strip()
+        if not phone:
+            print("手机号不能为空。", flush=True)
     print(f"发送验证码到 {phone} ...", flush=True)
     try:
         sent = await client.send_code_request(phone)

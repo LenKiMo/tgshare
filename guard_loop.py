@@ -25,6 +25,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 TICK = 60                # 探活节拍（秒）：中继挂掉后最多 60 秒被拉回
 HEARTBEAT = 60           # 每 N 次正常探活写一条心跳日志（约 1 小时）
+DEEP_EVERY = 30          # 每 N 个节拍做一次深检（约 30 分钟，真实往返 /dialogs）
 GUARD_LOCK_PORT = 8791   # 单实例锁（仅本机）
 
 logging.basicConfig(
@@ -55,19 +56,22 @@ def main() -> int:
     if lock is None:
         logging.info("已有 guard_loop 在运行，本次退出")
         return 0
-    logging.info("guard_loop 启动（节拍 %ss）", TICK)
+    logging.info("guard_loop 启动（节拍 %ss，深检每 %ss）", TICK, TICK * DEEP_EVERY)
     ok = 0
     last = time.time()
+    tick = 0
     while True:
         now = time.time()
         gap = now - last                     # 远大于 TICK = 刚经历休眠/挂起
         last = now
+        tick += 1
+        deep = (tick % DEEP_EVERY == 0)      # 每 30 分钟做一次真实往返，抓「进程活着但发不出」
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):        # guard 只在「有动作」时打印
-            rc = guard.main()
+            rc = guard.main(deep=deep)
         msg = buf.getvalue().strip()
         if msg or rc != 0:
-            logging.info("探活触发 rc=%s 休眠间隔=%.0fs %s", rc, gap, msg)
+            logging.info("探活触发 rc=%s deep=%s 休眠间隔=%.0fs %s", rc, deep, gap, msg)
             ok = 0
         else:
             ok += 1
