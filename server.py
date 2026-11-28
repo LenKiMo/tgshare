@@ -8,10 +8,11 @@ X/Twitter 一键分享到 Telegram：
 分享形式（config.json 的 share_mode，面板可切；单个目标可覆盖）：
   link   只发链接：x.com → fixupx/fixvx 等镜像域（Telegram 抓预览图）
   photo  发图片：推文首图 + 正文作 caption，链接用**原版** x.com/twitter.com
-  album  发相册：多图逐张原图（≤10 张）+ caption，链接用原版
+  album  发相册：多图逐张原图 + caption，链接用原版；超过 10 张自动分成多条相册（首条带 caption）
   mosaic 发拼图：多图拼成一张 + caption，链接用原版
   媒体来源：优先用页面 DOM 里的图（浏览器已登录 X，无需外部服务）；
-           取不到（视频帖/懒加载失败）时回退 api.fxtwitter.com。
+           album/mosaic 额外查一次 api.fxtwitter.com，API 图更多就以 API 为准（DOM 常只渲染部分瓦片）；
+           完全取不到（视频帖/懒加载失败）时回退 api.fxtwitter.com。
   配文（caption_text）：always=每个媒体消息都带推文正文（正文取 api.fxtwitter.com，
            页面抓不到也补上）| never=不带正文，只留原版链接 | auto=抓到才带（默认，旧行为）。
 
@@ -239,7 +240,7 @@ CAPTION_LABELS = {"auto": "抓到才带", "always": "一定带正文", "never": 
 MAX_CAPTION = 1024              # 媒体消息 caption 上限（正文更长就退化发链接）
 PHOTO_MAX = 9_500_000          # 单张图片字节上限（Bot API 10MB，留余量）
 VIDEO_MAX = 45 * 1024 * 1024   # 视频上限（Bot API 50MB，留余量）
-ALBUM_MAX = 10                 # Telegram 相册上限
+ALBUM_MAX = 10                 # Telegram 单相册上限（超出就分多条相册发，绝不截断丢图）
 MOSAIC_HOST = "https://mosaic.fxtwitter.com/jpeg"
 
 SERVICE_MAP = {
@@ -423,7 +424,8 @@ def dom_media(payload, cfg=None):
     out = []
     if not isinstance(payload, dict):
         return out
-    for u in (payload.get("photos") or [])[:ALBUM_MAX]:
+    photos = payload.get("photos") or []
+    for u in photos:                      # 全部保留：>10 张由发送端分成多条相册
         if isinstance(u, str) and u.startswith("http"):
             out.append(Media("photo", photo_orig(u), "photo.jpg"))
     v = payload.get("video")
@@ -445,7 +447,7 @@ async def api_media(app, link):
     tweet = (json.loads(raw.decode("utf-8", "ignore")) or {}).get("tweet") or {}
     media = tweet.get("media") or {}
     out = []
-    for ph in (media.get("photos") or [])[:ALBUM_MAX]:
+    for ph in media.get("photos") or []:
         u = ph.get("url") or ""
         if u:
             out.append(Media("photo", photo_orig(u), "photo.jpg"))
@@ -455,6 +457,11 @@ async def api_media(app, link):
         if best:
             out.append(Media("video", best["url"], f"{sid}.mp4", thumb=v.get("thumbnail_url")))
     return out, (tweet.get("text") or "")
+
+
+def chunk_of(seq, size):
+    """按 size 切块（多图相册超过 Telegram 上限时分条发送用）。"""
+    return [seq[i:i + size] for i in range(0, len(seq), size)]
 
 
 def plan_media(items, mode, link=""):
@@ -472,7 +479,7 @@ def plan_media(items, mode, link=""):
             return "photo", [Media("photo", f"{MOSAIC_HOST}/{sid}/{keys}", "mosaic.jpg")]
     if mode == "photo" or len(photos) == 1:
         return "photo", photos[:1]
-    return "album", photos[:ALBUM_MAX]
+    return "album", photos            # 超过 ALBUM_MAX 由发送端分多条相册，绝不截断
 
 
 async def send_media_userbot(app, chat, kind, items, caption):
@@ -496,20 +503,40 @@ async def send_media_userbot(app, chat, kind, items, caption):
             p.write_bytes(blob)
             paths.append(p)
             total += len(blob)
+        dest = normalize_chat(chat)
+        chunks = chunk_of(paths, ALBUM_MAX)
+        ids, albums, partial = [], 0, ""
         if len(paths) == 1:
-            msg = await client.send_file(normalize_chat(chat), str(paths[0]), caption=caption or None)
+            msg = await client.send_file(dest, str(paths[0]), caption=caption or None)
             ids = [getattr(msg, "id", None)]
+            albums = 1
         else:
-            msgs = await client.send_file(normalize_chat(chat), [str(p) for p in paths],
-                                          caption=caption or None)
-            ids = [getattr(x, "id", None) for x in (msgs if isinstance(msgs, list) else [msgs])]
+            # 每条相册最多 ALBUM_MAX 张：多图推文分多条发，首条带 caption，后续只发图
+            for n, chunk in enumerate(chunks):
+                try:
+                    msgs = await client.send_file(dest, [str(p) for p in chunk],
+                                                  caption=(caption or None) if n == 0 else None)
+                except Exception as e:                   # noqa: BLE001
+                    if n == 0:
+                        raise
+                    partial = f"第{n + 1}条相册失败：{type(e).__name__} {str(e)[:120]}"
+                    logging.error("album: %s（已发 %d/%d 张）", partial, len(ids), len(paths))
+                    break
+                got = msgs if isinstance(msgs, list) else [msgs]
+                ids.extend(getattr(x, "id", None) for x in got)
+                albums += 1
+                if n + 1 < len(chunks):
+                    await asyncio.sleep(1.0)            # 相册之间稍作间隔，避开风控
     finally:
         for p in paths:
             try:
                 p.unlink()
             except OSError:
                 pass
-    return {"kind": kind, "count": len(ids), "ids": ids, "bytes": total}
+    out = {"kind": kind, "count": len(ids), "ids": ids, "bytes": total, "albums": albums}
+    if partial:
+        out["partial_error"] = partial
+    return out
 
 
 async def bot_api(app, token, method, data=None, files=None, timeout=420):
@@ -561,17 +588,34 @@ async def send_media_bot(app, chat, token, kind, items, caption):
             blobs.append((f"photo{ext}", blob, mime))
     total = sum(len(b) for _, b, _ in blobs)
     if kind == "album" and len(blobs) > 1:
-        media = []
-        for i in range(len(blobs)):
-            item = {"type": "photo", "media": f"attach://up{i}"}
-            if i == 0 and caption:
-                item["caption"] = caption          # 相册只有第一条挂 caption
-            media.append(item)
-        files = [(f"up{i}", n, b, c) for i, (n, b, c) in enumerate(blobs)]
-        res = await bot_api(app, token, "sendMediaGroup",
-                            {"chat_id": chat, "media": media}, files)
-        ids = [m.get("message_id") for m in res if isinstance(m, dict)]
+        chunks = chunk_of(blobs, ALBUM_MAX)
+        ids, partial = [], ""
+        for n, chunk in enumerate(chunks):
+            # 每条相册最多 ALBUM_MAX 张：多图推文分多条 sendMediaGroup，首条挂 caption
+            media = []
+            for i in range(len(chunk)):
+                item = {"type": "photo", "media": f"attach://up{i}"}
+                if i == 0 and n == 0 and caption:
+                    item["caption"] = caption          # 相册只有第一条挂 caption
+                media.append(item)
+            files = [(f"up{i}", nm, b, c) for i, (nm, b, c) in enumerate(chunk)]
+            try:
+                res = await bot_api(app, token, "sendMediaGroup",
+                                    {"chat_id": chat, "media": media}, files)
+            except Exception as e:                     # noqa: BLE001
+                if n == 0:
+                    raise
+                partial = f"第{n + 1}条相册失败：{str(e)[:120]}"
+                logging.error("album(bot): %s（已发 %d/%d 张）", partial, len(ids), len(blobs))
+                break
+            ids.extend(m.get("message_id") for m in res if isinstance(m, dict))
+            if n + 1 < len(chunks):
+                await asyncio.sleep(1.0)               # 相册之间稍作间隔，避开限速
         kind = "album"
+        out = {"kind": kind, "count": len(ids), "ids": ids, "bytes": total, "albums": len(chunks)}
+        if partial:
+            out["partial_error"] = partial
+        return out
     elif blobs[0][2].startswith("video"):
         res = await bot_api(app, token, "sendVideo",
                             {"chat_id": chat, "caption": caption or "", "supports_streaming": True},
@@ -614,16 +658,23 @@ async def send_media(app, cfg, target, sender, token, chat, link, payload_media,
 
     items = dom_media(payload_media)
     source = "dom"
-    need_api_media = (not items) or (not [m for m in items if m.kind == "photo"])
+    dom_photos = [m for m in items if m.kind == "photo"]
+    need_api_media = (not items) or (not dom_photos)
+    # album/mosaic 要「全部」图：X 的 DOM 常只渲染部分瓦片（时间线最多 4 格、懒加载、折叠），
+    # 所以这两种模式也查一次 API，图更多就以 API 为准，避免悄悄少发几张。
+    want_all_photos = mode in ("album", "mosaic")
     need_api_text = (ct == "always")                   # always：正文以 API 为准，避免页面抽取差异
-    if need_api_media or need_api_text:
+    if need_api_media or need_api_text or want_all_photos:
         try:
             api, api_text = await api_media(app, link)
         except Exception as e:                         # noqa: BLE001
             api, api_text = [], ""
             logging.warning("api.fxtwitter.com 解析失败（%s），继续用页面里的媒体", str(e)[:120])
-        if need_api_media:
+        api_photos = [m for m in api if m.kind == "photo"]
+        if need_api_media or (want_all_photos and len(api_photos) > len(dom_photos)):
             if api:
+                if want_all_photos and api_photos:
+                    logging.info("media 来源切换: dom=%d 张 → api=%d 张", len(dom_photos), len(api_photos))
                 items = api
                 source = "api"
             if not tweet_text:
@@ -738,6 +789,7 @@ async def handle_send(request):
                 return web.json_response({
                     "ok": True, "message_id": (r.get("ids") or [None])[0],
                     "kind": r["kind"], "count": r["count"], "link": r["link"], "source": r.get("source"),
+                    "albums": r.get("albums"), "partial_error": r.get("partial_error"),
                 })
         # ② 链接模式（或媒体模式退化）：正文链接用镜像域，Telegram 才能抓到预览图
         if link:

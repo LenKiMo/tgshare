@@ -51,6 +51,14 @@ ck("plan.single->photo", s.plan_media(ph[:1], "album", link)[0], "photo")
 vid = [s.Media("video", "https://video.twimg.com/x.mp4", "v.mp4", thumb="https://pbs.twimg.com/t.jpg")]
 ck("plan.video-priority", s.plan_media(ph + vid, "album", link)[0], "video")
 
+# 多图推文（>10 张）绝不截断：全部保留，发送端按 Telegram 上限分多条相册
+many = [s.Media("photo", f"https://pbs.twimg.com/media/M{i}?format=jpg&name=orig") for i in range(15)]
+ck("plan.album.keep-all", len(s.plan_media(many, "album", link)[1]), 15)
+ck("chunk.15->10+5", [len(c) for c in s.chunk_of(many, s.ALBUM_MAX)], [10, 5])
+ck("chunk.exact10", [len(c) for c in s.chunk_of(many[:10], s.ALBUM_MAX)], [10])
+ck("dom_media.keep-all", len(s.dom_media(
+    {"photos": [f"https://pbs.twimg.com/media/D{i}?format=jpg" for i in range(15)]})), 15)
+
 ck("dom_media", [m.url for m in s.dom_media({"photos": ["https://pbs.twimg.com/media/A?format=jpg&name=small"]})],
    ["https://pbs.twimg.com/media/A?format=jpg&name=orig"])
 ck("dom_media.blob-video-ignored", len(s.dom_media({"photos": [], "video": "blob:https://x.com/x"})), 0)

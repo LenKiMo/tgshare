@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.2.3
+// @version      1.2.4
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -237,7 +237,7 @@
       if (/^https?:\/\/\S+\.mp4/.test(s) || /^https?:\/\/video\.twimg\.com\//.test(s)) out.video = s;
     });
 
-    if (out.photos.length > 10) out.photos = out.photos.slice(0, 10);
+    // 不再截断：Telegram 单相册上限 10 张由中继负责分多条相册发，页面有几张就传几张
     return out;
   }
 
