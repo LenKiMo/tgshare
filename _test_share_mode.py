@@ -58,6 +58,12 @@ ck("chunk.15->10+5", [len(c) for c in s.chunk_of(many, s.ALBUM_MAX)], [10, 5])
 ck("chunk.exact10", [len(c) for c in s.chunk_of(many[:10], s.ALBUM_MAX)], [10])
 ck("dom_media.keep-all", len(s.dom_media(
     {"photos": [f"https://pbs.twimg.com/media/D{i}?format=jpg" for i in range(15)]})), 15)
+# 分条相册的 caption：首条完整配文，后续条只带原版推文链接（不重复正文）
+ck("album_captions.2", s.album_captions(2, "正文\n\nhttps://x.com/u/status/1", "https://x.com/u/status/1"),
+   ["正文\n\nhttps://x.com/u/status/1", "https://x.com/u/status/1"])
+ck("album_captions.3", s.album_captions(3, "C", "L"), ["C", "L", "L"])
+ck("album_captions.no-extra", s.album_captions(2, "C"), ["C", None])
+ck("album_captions.no-caption", s.album_captions(2, "", "L"), [None, "L"])
 
 ck("dom_media", [m.url for m in s.dom_media({"photos": ["https://pbs.twimg.com/media/A?format=jpg&name=small"]})],
    ["https://pbs.twimg.com/media/A?format=jpg&name=orig"])

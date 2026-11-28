@@ -8,7 +8,7 @@ X/Twitter 一键分享到 Telegram：
 分享形式（config.json 的 share_mode，面板可切；单个目标可覆盖）：
   link   只发链接：x.com → fixupx/fixvx 等镜像域（Telegram 抓预览图）
   photo  发图片：推文首图 + 正文作 caption，链接用**原版** x.com/twitter.com
-  album  发相册：多图逐张原图 + caption，链接用原版；超过 10 张自动分成多条相册（首条带 caption）
+  album  发相册：多图逐张原图 + caption，链接用原版；超过 10 张自动分成多条相册（首条带完整配文，后续条带原版链接）
   mosaic 发拼图：多图拼成一张 + caption，链接用原版
   媒体来源：优先用页面 DOM 里的图（浏览器已登录 X，无需外部服务）；
            album/mosaic 额外查一次 api.fxtwitter.com，API 图更多就以 API 为准（DOM 常只渲染部分瓦片）；
@@ -464,6 +464,15 @@ def chunk_of(seq, size):
     return [seq[i:i + size] for i in range(0, len(seq), size)]
 
 
+def album_captions(n_chunks, caption, extra_caption=""):
+    """每条相册的 caption：首条用完整配文，后续条只带原版推文链接（正文不重复刷屏）。
+
+    extra_caption 为空时后续条不带 caption（旧行为）。mochips 侧的实现同样是
+    「超出前 10 张的部分也附原版链接」，两端口径以此为准。
+    """
+    return [(caption or None) if i == 0 else (extra_caption or None) for i in range(n_chunks)]
+
+
 def plan_media(items, mode, link=""):
     """决定发什么：返回 (kind, [Media...])，kind ∈ photo | album | video。"""
     photos = [m for m in items if m.kind == "photo"]
@@ -482,7 +491,7 @@ def plan_media(items, mode, link=""):
     return "album", photos            # 超过 ALBUM_MAX 由发送端分多条相册，绝不截断
 
 
-async def send_media_userbot(app, chat, kind, items, caption):
+async def send_media_userbot(app, chat, kind, items, caption, extra_caption=""):
     """userbot：Telethon 直接发图/相册（消息来自你自己，任何聊天都能发）。"""
     client = await _ensure_client(app)
     if not await client.is_user_authorized():
@@ -505,17 +514,20 @@ async def send_media_userbot(app, chat, kind, items, caption):
             total += len(blob)
         dest = normalize_chat(chat)
         chunks = chunk_of(paths, ALBUM_MAX)
+        caps = album_captions(len(chunks), caption, extra_caption)
         ids, albums, partial = [], 0, ""
+        if len(chunks) > 1:
+            logging.info("album: %d 张分 %d 条相册（首条带配文，后续条带原版链接 %s）",
+                         len(paths), len(chunks), extra_caption or "-")
         if len(paths) == 1:
-            msg = await client.send_file(dest, str(paths[0]), caption=caption or None)
+            msg = await client.send_file(dest, str(paths[0]), caption=caps[0])
             ids = [getattr(msg, "id", None)]
             albums = 1
         else:
-            # 每条相册最多 ALBUM_MAX 张：多图推文分多条发，首条带 caption，后续只发图
+            # 每条相册最多 ALBUM_MAX 张：首条带完整配文，后续条带原版推文链接
             for n, chunk in enumerate(chunks):
                 try:
-                    msgs = await client.send_file(dest, [str(p) for p in chunk],
-                                                  caption=(caption or None) if n == 0 else None)
+                    msgs = await client.send_file(dest, [str(p) for p in chunk], caption=caps[n])
                 except Exception as e:                   # noqa: BLE001
                     if n == 0:
                         raise
@@ -568,7 +580,7 @@ async def bot_api(app, token, method, data=None, files=None, timeout=420):
     return out["result"]
 
 
-async def send_media_bot(app, chat, token, kind, items, caption):
+async def send_media_bot(app, chat, token, kind, items, caption, extra_caption=""):
     """bot 模式：Bot API 上传字节发图/相册/视频。"""
     if not token:
         token = app["cfg"].get("bot_token") or ""
@@ -589,14 +601,15 @@ async def send_media_bot(app, chat, token, kind, items, caption):
     total = sum(len(b) for _, b, _ in blobs)
     if kind == "album" and len(blobs) > 1:
         chunks = chunk_of(blobs, ALBUM_MAX)
+        caps = album_captions(len(chunks), caption, extra_caption)
         ids, partial = [], ""
         for n, chunk in enumerate(chunks):
-            # 每条相册最多 ALBUM_MAX 张：多图推文分多条 sendMediaGroup，首条挂 caption
+            # 每条相册最多 ALBUM_MAX 张：首条挂完整配文，后续条挂原版推文链接
             media = []
             for i in range(len(chunk)):
                 item = {"type": "photo", "media": f"attach://up{i}"}
-                if i == 0 and n == 0 and caption:
-                    item["caption"] = caption          # 相册只有第一条挂 caption
+                if i == 0 and caps[n]:
+                    item["caption"] = caps[n]          # 相册只有第一条挂 caption
                 media.append(item)
             files = [(f"up{i}", nm, b, c) for i, (nm, b, c) in enumerate(chunk)]
             try:
@@ -701,9 +714,9 @@ async def send_media(app, cfg, target, sender, token, chat, link, payload_media,
                  mode, source, kind, len(picked), official, ct, text_source or "-")
     try:
         if sender == "bot":
-            r = await send_media_bot(app, chat, token, kind, picked, caption)
+            r = await send_media_bot(app, chat, token, kind, picked, caption, official)
         else:
-            r = await send_media_userbot(app, chat, kind, picked, caption)
+            r = await send_media_userbot(app, chat, kind, picked, caption, official)
     except Exception as e:
         # 视频帖：mp4 拉不下来就退回它的封面图，别白丢一次分享
         if kind == "video" and picked[0].thumb:
@@ -1001,7 +1014,7 @@ a{{color:#1d9bf0;text-decoration:none}} a:hover{{text-decoration:underline}}
 <p class="badge">分享形式（current: <b>{share_label}</b>）：<br>
 · <b>仅链接</b>：只发一条链接，链接自动转为 <b>{cfg['service']}</b> 域名（x.com→fixupx.com / fixvx.com；twitter.com→fxtwitter.com / vxtwitter.com），Telegram 自己抓预览图；<br>
 · <b>图片 / 相册 / 拼图</b>：中继把推文图片下载后<b>直接发给你</b>（首图 / 全部原图相册 / 多图拼一张），配文=推文正文 + <b>原版 x.com / twitter.com</b> 链接（模板 <code>caption_template</code>）；正文超长或无图时自动退回「仅链接」。<br>
-<b>配文</b>（<code>caption_text</code>，current: <b>{caption_label}</b>）：<code>always</code> = 每个媒体消息都带推文正文（页面没抓到时用 api.fxtwitter.com 补上）；<code>never</code> = 不带正文、只留原版链接；<code>auto</code> = 抓到才带。三种模式下相册都只有第一条消息挂配文（Telegram 相册机制如此）。<br>
+<b>配文</b>（<code>caption_text</code>，current: <b>{caption_label}</b>）：<code>always</code> = 每个媒体消息都带推文正文（页面没抓到时用 api.fxtwitter.com 补上）；<code>never</code> = 不带正文、只留原版链接；<code>auto</code> = 抓到才带。三种模式下相册都只有第一条消息挂配文（Telegram 相册机制如此）；超过 10 张分多条发时，<b>后续每条也都带原版推文链接</b>。<br>
 悬浮面板点「分享形式」循环切换并写入 config.json；也可给单个目标写 <code>share_mode</code> / <code>caption_text</code> 覆盖。<br>
 中继不可用时按 config 的 fallback 复制链接或打开 t.me 分享。</p></div>
 
