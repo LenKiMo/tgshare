@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.2.4
+// @version      1.3.2
+// @updateURL    http://127.0.0.1:8787/tgshare.user.js
+// @downloadURL  http://127.0.0.1:8787/tgshare.user.js
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
 // @match        https://x.com/*
 // @match        https://twitter.com/*
