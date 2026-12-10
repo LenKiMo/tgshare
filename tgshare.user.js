@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.3.2
+// @version      1.3.3
 // @updateURL    http://127.0.0.1:8787/tgshare.user.js
 // @downloadURL  http://127.0.0.1:8787/tgshare.user.js
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
@@ -40,6 +40,44 @@
 
   function $(s, el) { return (el || document).querySelector(s); }
   function $$(s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); }
+
+  // ---------- DOM 兼容层（X 2026-12 换了一套 DOM，data-testid 全被移除） ----------
+  // 旧版：article[data-testid="tweet"]；动作项 data-testid=reply/retweet/like/bookmark；
+  //       分享是可克隆的 wrapper[role=button]；正文 div[data-testid="tweetText"]；
+  //       永久链接 = 带 <time> 的 /status/ 链接。
+  // 新版：article 没有 testid；动作项改成 data-engagement-action="reply|retweet|like|bookmark|share"；
+  //       分享就是 button[data-engagement-action="share"]；正文 div[dir="auto"][lang]；
+  //       永久链接挪到卡片外层 [data-href="/user/status/<id>"]，整页一个 <time> 都没有。
+  // 定位一律「新写法优先、旧写法兜底」，X 再改一次也能少崩一处。
+  var TWEET_SEL = 'article';
+  var ENG_SEL = '[data-engagement-action],[data-testid="reply"],[data-testid="retweet"],[data-testid="like"],[data-testid="bookmark"]';
+  var SHARE_SEL = '[data-engagement-action="share"]';
+  var TEXT_SEL = 'div[data-testid="tweetText"],div[dir="auto"][lang]';
+  var QUOTE_FRAME_SEL = '[data-testid="quoteTweet"],[data-slot="embedded-tweet-frame"],[role="link"][data-href*="/status/"]';
+
+  // 结构化引用卡/嵌入推文的外框；「里面带动作栏」说明是整条推文的可点层，不是引用卡
+  function isQuoteFrame(el) {
+    if (!el || !el.matches || !el.matches(QUOTE_FRAME_SEL)) return false;
+    return !$(ENG_SEL, el);
+  }
+
+  // 真推文 = 未被别的 article 套住（引推/嵌入）+ 有动作栏（排除「推荐关注」这类卡片）
+  function tweetArticles() {
+    return $$(TWEET_SEL).filter(function (a) {
+      if (a.parentElement && a.parentElement.closest && a.parentElement.closest('article')) return false;
+      return !!$(ENG_SEL, a);
+    });
+  }
+
+  // 结构化的引用卡/嵌入推文（新旧 DOM 通用；只往上走到 root 为止，不含推文自己的外框）
+  function inQuoteCard(node, root) {
+    var p = node.parentElement;
+    while (p && p !== root) {
+      if (isQuoteFrame(p)) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
 
   var ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>';
 
@@ -135,10 +173,28 @@
     return 'https://' + dom + '/' + m[2];
   }
 
-  // 推文链接：文章内带 <time> 的 /status/ 链接（时间戳=permalink），去掉 query
+  // 推文链接：新版 DOM 把永久链接挂在卡片外层 [data-href]，页面里已经没有 <time> 了
+  function statusPath(href) {
+    var m = String(href || '').match(/\/([A-Za-z0-9_]+)\/status\/(\d+)/);
+    return m ? ('/' + m[1] + '/status/' + m[2]) : null;
+  }
+
   function tweetLink(article) {
+    if (!article) return null;
+    // ① 新 DOM（X 2026-12 起）：时间线卡片外层 div[data-href="/user/status/<id>"] 就是永久链接，语言无关
+    var host = article.closest ? article.closest('[data-href*="/status/"]') : null;
+    var hp = host && statusPath(host.getAttribute('data-href'));
+    if (hp) return location.origin + hp;
+    // ② 旧 DOM：文章内带 <time> 的 /status/ 链接（时间戳=permalink），去掉 query
     var a = $$('a[href*="/status/"]', article).filter(function (x) { return x.querySelector('time'); })[0];
     if (a) return a.href.split('?')[0];
+    // ③ 新 DOM 详情页（没有 data-href 外框）：取第一个不在引用卡里的 /status/ 锚点
+    //    （时间戳在首位，浏览量锚点同 id，所以取第一个就够）
+    var cands = $$('a[href*="/status/"]', article).filter(function (x) { return !inQuoteCard(x, article); });
+    for (var i = 0; i < cands.length; i++) {
+      var p2 = statusPath(cands[i].getAttribute('href'));
+      if (p2) return location.origin + p2;
+    }
     return null;
   }
 
@@ -152,7 +208,7 @@
 
   function currentArticle() {
     var mid = innerHeight / 2;
-    var arts = $$('article[data-testid="tweet"]').filter(function (a) {
+    var arts = tweetArticles().filter(function (a) {
       var r = a.getBoundingClientRect();
       return r.top < mid && r.bottom > mid;
     });
@@ -167,8 +223,9 @@
     return u;
   }
 
-  // 引用推文（quote）内部有自己的时间戳链接 —— 用它把嵌套推文里的图排除掉
+  // 引推里自己的图 —— 旧 DOM 用「祖先里有带 <time> 的 /status/ 链接」，新 DOM 用结构化引用卡
   function nestedIn(node, root) {
+    if (inQuoteCard(node, root)) return true;
     var p = node.parentElement;
     while (p && p !== root) {
       if (p.querySelector('a[href*="/status/"] time')) return true;
@@ -177,16 +234,16 @@
     return false;
   }
 
-  // 一段内容归属于哪条推文：往上找「最近的带 <time> 的 /status/ 链接」，它的推文 id 就是答案。
-  // 返回 id 字符串；整篇文章里都没有这种链接时返回 null（X 嵌入组件那种扁平布局）。
+  // 一段内容归属于哪条推文：往上找「最近的引用卡/带推文 id 的容器」，它的 id 就是答案。
+  // 返回 id 字符串；整篇文章里都没有这种容器时返回 null（主推文自己的正文就是这样）。
+  // 旧 DOM 看带 <time> 的 /status/ 链接；新 DOM 看引用卡上的 data-href。
   function ownerSid(node, root) {
     var p = node.parentElement;
     while (p && p !== root) {
-      var a = p.querySelector('a[href*="/status/"] time');
-      if (a) {
-        var m = ((a.closest('a') || a).getAttribute('href') || '').match(/\/status\/(\d+)/);
-        return m ? m[1] : '';
-      }
+      var a = p.querySelector && p.querySelector('a[href*="/status/"] time');
+      var m = a ? ((a.closest('a') || a).getAttribute('href') || '').match(/\/status\/(\d+)/) : null;
+      if (!m && p.getAttribute) m = (p.getAttribute('data-href') || '').match(/\/status\/(\d+)/);
+      if (m) return m[1];
       p = p.parentElement;
     }
     return null;
@@ -243,32 +300,30 @@
     return out;
   }
 
-  // 引用卡片：X 把被引推文放在 role=link（旧版带 data-testid=quoteTweet）的容器里，容器内有 tweetText
-  function inQuoteCard(node, root) {
-    var p = node.parentElement;
-    while (p && p !== root) {
-      var tid = p.getAttribute && p.getAttribute('data-testid');
-      var role = p.getAttribute && p.getAttribute('role');
-      var acts = p.querySelector('[data-testid="like"], [data-testid="retweet"], [data-testid="reply"]');
-      // 条动作栏在内 = 整个推文的可点层（主推文），不是引用卡片
-      if ((tid === 'quoteTweet' || role === 'link') && !acts &&
-          p.querySelector('div[data-testid="tweetText"]')) return true;
-      p = p.parentElement;
-    }
-    return false;
-  }
+  // （引用卡判定已上移到 DOM 兼容层：inQuoteCard / isQuoteFrame）
 
   // 推文正文（媒体模式当配文用）；引用 / 嵌套推文自己的正文要排除。
   // 旧写法用 nestedIn 一刀切，而主推文自己的表头（含永久链接 time）也在正文祖先里，
   // 于是主正文被当「嵌套」滤掉 → 永远抓不到正文（媒体模式就退化成只发链接）。
   // 现在按「归属推文 id」判定：宿主 id === 本文 id 才算本文正文；只剩一条候选时（扁平布局）直接用它。
+  // 新版 DOM 没有 data-testid="tweetText"，正文是 div[dir="auto"][lang]（用户名那块没有 lang）。
   function tweetTextOf(article, link) {
     if (!article) return '';
     var sid = (String(link || '').match(/\/status\/(\d+)/) || [])[1] || '';
+    // 候选是不是「指向别处」的卡片文字（链接卡/引推卡标题都不该当正文）
+    function inLinkBox(e) {
+      var p = e.parentElement;
+      while (p && p !== article) {
+        if (p.matches && p.matches('a[href],[role="link"]')) return true;
+        p = p.parentElement;
+      }
+      return false;
+    }
     var cands = [];
-    $$('div[data-testid="tweetText"]', article).forEach(function (e) {
+    $$(TEXT_SEL, article).forEach(function (e) {
       var txt = (e.innerText || '').trim();
-      if (txt && !inQuoteCard(e, article)) cands.push({ text: txt, owner: ownerSid(e, article) });
+      if (!txt || inQuoteCard(e, article) || inLinkBox(e)) return;
+      cands.push({ text: txt, owner: ownerSid(e, article) });
     });
     for (var i = 0; i < cands.length; i++) {
       if (!cands[i].owner || !sid || cands[i].owner === sid) return cands[i].text;
@@ -436,7 +491,7 @@
   }
 
   // ---------- 推文内按钮 ----------
-  var TWEET_SEL = 'article[data-testid="tweet"]';
+  // TWEET_SEL / ENG_SEL / SHARE_SEL 见文件顶部「DOM 兼容层」（新版 X 没有 data-testid）
   var DIALOG_SEL = '[role="dialog"],[data-testid="photo-viewer"]';
 
   function hasDialog() {
@@ -459,41 +514,63 @@
   var cardEl = null;
   var checkModal = function () {};
 
+  // 操作栏（含 回复/转推/点赞/收藏 任一）；找不到就不注入——宁缺，不错位
+  function actionGroupOf(article) {
+    var groups = $$('div[role="group"]', article);
+    return groups.filter(function (g) { return !!$(ENG_SEL, g); })[0] || null;
+  }
+
+  // 分享项：新版就是 button[data-engagement-action="share"]；旧版是动作组里最后一个含 role=button 的 wrapper
+  function shareItemOf(group) {
+    var s = $(SHARE_SEL, group);
+    if (s) return s;
+    var kids = Array.prototype.slice.call(group.children);
+    for (var i = kids.length - 1; i >= 0; i--) {
+      var c = kids[i];
+      if (c.nodeType === 1 && c.querySelector('[role="button"]') && c.getBoundingClientRect().width > 0) return c;
+    }
+    return null;
+  }
+
   function processArticles() {
     // 克隆原生动作项（参考 twitter-media-downloader 思路）：尺寸/间距/悬停全部原生
-    $$(TWEET_SEL).forEach(function (article) {
+    tweetArticles().forEach(function (article) {
       try {
         if (article.querySelector('[data-tgshare]')) return;
-        // 必须是「真推文」：有状态永久链接（带时间戳）或推文正文 testid。
+        // 必须是「真推文」：拿得到永久链接（新版看外层 data-href，旧版看时间戳链接）。
         // 否则 X 的「推荐关注」等用户卡片容器也会被注入一个裸飞机图标 —— 错位来源之一。
-        if (!$('a[href*="/status/"] time', article) && !$('div[data-testid="tweetText"]', article)) return;
-        var groups = $$('div[role="group"]', article);
-        // 只认真正的操作栏（含 回复/转推/点赞/收藏 任一）；找不到就不注入——宁缺，不错位
-        var group = groups.filter(function (g) {
-          return $('[data-testid="reply"],[data-testid="retweet"],[data-testid="like"],[data-testid="bookmark"]', g);
-        })[0];
+        if (!tweetLink(article)) return;
+        var group = actionGroupOf(article);
         if (!group) return;
-        // 取最后一个含 role=button 的可见动作 wrapper（分享/收藏等，随 X 版本自适应）
-        var share = null;
-        var kids = Array.prototype.slice.call(group.children);
-        for (var i = kids.length - 1; i >= 0; i--) {
-          var c = kids[i];
-          if (c.nodeType === 1 && c.querySelector('[role="button"]') && c.getBoundingClientRect().width > 0) { share = c; break; }
-        }
+        var share = shareItemOf(group);
         if (!share) return;
         var btn = share.cloneNode(true);
         btn.setAttribute('data-tgshare', '1');
         btn.setAttribute('aria-label', 'TGShare 分享');
+        btn.title = 'TGShare 分享';
+        // 克隆体会带出 X 的菜单触发钩子与重复 id：清掉，免得被 X 的委托事件认领后弹出它自己的分享菜单
+        ['id', 'data-slot', 'data-base-ui-tooltip-trigger', 'aria-haspopup', 'aria-expanded', 'aria-pressed']
+          .forEach(function (n) { btn.removeAttribute(n); });
+        Array.prototype.forEach.call(btn.querySelectorAll('[id],[aria-haspopup]'), function (el) {
+          el.removeAttribute('id'); el.removeAttribute('aria-haspopup'); el.removeAttribute('aria-expanded');
+        });
         var rb = btn.querySelector('[role="button"]');
         if (rb) rb.setAttribute('aria-label', 'TGShare 分享');
         // 仅替换 svg 内部路径：保留克隆的尺寸/描边/颜色，实现原生观感
+        // 新版图标是 <use href="#icon-*"> 精灵引用（svg 上写死 fill=currentColor），塞进去的描边路径又细又虚，
+        // 所以换成实心纸飞机（Material send，同样是 0 0 24 24 视窗），跟 X 的实心图标观感一致。
         var svg = btn.querySelector('svg');
-        if (svg) svg.innerHTML = '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>';
+        if (svg) {
+          svg.setAttribute('fill', 'currentColor');
+          svg.removeAttribute('stroke');
+          svg.innerHTML = '<path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>';
+        }
         ['click', 'mousedown', 'pointerdown'].forEach(function (ev) {
           btn.addEventListener(ev, function (e) { e.preventDefault(); e.stopPropagation(); });
         });
         btn.addEventListener('click', function () { openMenu(btn, article); });
-        group.insertBefore(btn, share.nextSibling);
+        // 新版分享按钮在自己的父容器里（收藏 + 分享的 flex 行），插它后面即最右；旧版插在 wrapper 后面
+        share.parentNode.insertBefore(btn, share.nextSibling);
       } catch (e) {}
     });
   }
