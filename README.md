@@ -243,7 +243,7 @@ schtasks /Create /TN "TGShare-Relay-Guard" /TR "\"%CD%\.venv\Scripts\pythonw.exe
 6. **推文内按钮注入过宽** → 时间线里的「推荐关注」用户卡片也会被插一个裸飞机图标；现在必须先通过「真推文」校验（能拿到状态永久链接，且操作栏里有 回复/转推/点赞/收藏 任一）。
 
 **Q：推文下面的飞机按钮突然没了，但右下角悬浮按钮还在？**
-X 在 2026-12 换了整套 DOM（`data-testid` 全被移除、推文根节点变成不带 testid 的 `article`、动作项改成 `data-engagement-action="reply|retweet|like|bookmark|share"`、永久链接挪到卡片外层 `[data-href]`、正文变成 `div[dir="auto"][lang]`、页面里再没有 `<time>`）。1.3.3 起脚本对新旧两套 DOM 都做兼容；升级到 1.3.3+ 后 **F5 刷新 X 页面**即可。判断装的是哪版：Tampermonkey → 已安装脚本里看 `@version`，或控制台 `document.querySelectorAll('[data-tgshare]').length` 是否为 0。
+X 在 2026-12 换了整套 DOM（`data-testid` 全被移除、推文根节点变成不带 testid 的 `article`、动作项改成 `data-engagement-action="reply|retweet|like|bookmark|share"`、永久链接挪到卡片外层 `[data-href]`、正文变成 `div[dir="auto"][lang]`、页面里再没有 `<time>`）。1.3.3 起脚本对新旧两套 DOM 都做兼容；**1.3.4** 修了「焦点推文/新推文没按钮」：X 常先渲染 `article` 骨架、稍后才插入操作栏，旧观察器只盯新增 `article` 会漏掉这类推文（有的有按钮、有的没有，重跑/刷新又好）。现在操作栏后到也会触发重扫，另有初始化补扫和 4 秒轻量看门狗兜底。升级到 1.3.4+ 后 **F5 刷新 X 页面**即可。判断装的是哪版：Tampermonkey → 已安装脚本里看 `@version`，或控制台 `document.querySelectorAll('[data-tgshare]').length` 是否为 0。
 
 **万一还是不合意**：悬浮按钮可以**直接拖动**，位置存 `localStorage`（之后不再自动对齐），面板里「🎯 重置悬浮按钮位置」可恢复自动对齐。控制台诊断日志：`[TGShare] 对齐参照(可见控件): …` / `[TGShare] 可见悬浮列 N 项 […]` / `[TGShare] 右下角没有可见悬浮控件…`，或在控制台执行 `document.documentElement.setAttribute('data-tgshare-dump','1')` 后点一下页面空白处打印完整转储。
 

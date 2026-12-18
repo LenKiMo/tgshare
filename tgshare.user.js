@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.3.3
+// @version      1.3.4
 // @updateURL    http://127.0.0.1:8787/tgshare.user.js
 // @downloadURL  http://127.0.0.1:8787/tgshare.user.js
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
@@ -994,8 +994,12 @@
     processArticles();
     buildPanel();
     loadConfig();
-    // 优化：仅在新增节点里确实出现推文时才重新扫描，避免全量遍历拖慢页面
+    // 优化：仅在新增节点里确实出现推文/操作栏时才重新扫描，避免全量遍历拖慢页面
+    // 关键：X 新版详情页/时间线常先渲染 article 骨架，稍后才把操作栏（data-engagement-action 等）插进来；
+    // 只盯新增 article 会漏掉这类「操作栏后到」的推文（现象：有的推文有飞机按钮、有的没有，刷新/重跑又好）。
     var t = null;
+    var SELF_SEL = TWEET_SEL + ',' + ENG_SEL;
+    function scheduleScan() { clearTimeout(t); t = setTimeout(processArticles, 200); }
     new MutationObserver(function (muts) {
       var need = false;
       for (var i = 0; i < muts.length; i++) {
@@ -1004,8 +1008,9 @@
         for (var j = 0; j < m.addedNodes.length; j++) {
           var n = m.addedNodes[j];
           if (n.nodeType !== 1) continue;
+          if (n.closest && n.closest('[data-tgshare],.tgshare-fab,.tgshare-card,.tgshare-menu,.tgshare-toast')) continue;
           if (n.matches && n.matches(DIALOG_SEL)) { checkModal(); need = false; }
-          else if (n.querySelector && (n.querySelector(DIALOG_SEL) || n.querySelector(TWEET_SEL))) need = true;
+          else if ((n.matches && n.matches(SELF_SEL)) || (n.querySelector && (n.querySelector(DIALOG_SEL) || n.querySelector(SELF_SEL)))) need = true;
         }
       }
       // 弹窗关闭（节点被移除）后重新扫描，给期间重渲染的推文补注入按钮
@@ -1019,8 +1024,14 @@
         }
       }
       checkModal();
-      if (need) { clearTimeout(t); t = setTimeout(processArticles, 200); }
+      if (need) scheduleScan();
     }).observe(document.body, { childList: true, subtree: true });
+    // 兜底：初始化后补扫几次（应对首次渲染已存在但操作栏尚未挂载的推文）
+    [400, 1200, 2600].forEach(function (ms) { setTimeout(processArticles, ms); });
+    // 轻量看门狗：页面可见时每 4 秒补扫一次漏网的推文（X 有原地复用节点、只换内部内容的情况）
+    setInterval(function () {
+      if (document.visibilityState === 'visible') processArticles();
+    }, 4000);
   }
 
   if (document.readyState === 'loading') {
