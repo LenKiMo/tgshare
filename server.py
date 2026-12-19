@@ -434,18 +434,9 @@ def dom_media(payload, cfg=None):
     return out
 
 
-async def api_media(app, link):
-    """回退路线：api.fxtwitter.com 解析推文媒体（DOM 拿不到时用，如视频帖）。
-
-    返回 (media, 正文文本)。
-    """
-    m = TWEET_RE.search(link or "")
-    if not m:
-        return [], ""
-    user, sid = m.group(1), m.group(2)
-    raw = await fetch_bytes(app, f"https://api.fxtwitter.com/{user}/status/{sid}", timeout=45)
-    tweet = (json.loads(raw.decode("utf-8", "ignore")) or {}).get("tweet") or {}
-    media = tweet.get("media") or {}
+def parse_fx_tweet(tweet):
+    """api.fxtwitter.com 的 tweet 对象 → (Media 列表, 正文)。"""
+    media = (tweet or {}).get("media") or {}
     out = []
     for ph in media.get("photos") or []:
         u = ph.get("url") or ""
@@ -455,8 +446,50 @@ async def api_media(app, link):
         best = max((x for x in (v.get("variants") or []) if ".mp4" in (x.get("url") or "")),
                    key=lambda x: x.get("bitrate", 0), default=None)
         if best:
-            out.append(Media("video", best["url"], f"{sid}.mp4", thumb=v.get("thumbnail_url")))
-    return out, (tweet.get("text") or "")
+            out.append(Media("video", best["url"], "video.mp4", thumb=v.get("thumbnail_url")))
+    return out, ((tweet or {}).get("text") or "")
+
+
+def parse_vx_tweet(data):
+    """api.vxtwitter.com 的扁平 JSON → (Media 列表, 正文)。"""
+    out = []
+    for m in (data or {}).get("media_extended") or []:
+        t = (m.get("type") or "").lower()
+        u = m.get("url") or ""
+        if not u:
+            continue
+        if t == "image":
+            out.append(Media("photo", photo_orig(u), "photo.jpg"))
+        elif t in ("video", "gif"):
+            out.append(Media("video", u, "video.mp4", thumb=m.get("thumbnail_url")))
+    return out, ((data or {}).get("text") or "")
+
+
+# 回退解析推文媒体的 API 主机（同一套接口：fxtwitter 偶尔对能访问的推文回 404，vxtwitter 顶上）
+API_MEDIA_HOSTS = ("https://api.fxtwitter.com", "https://api.vxtwitter.com")
+
+
+async def api_media(app, link):
+    """回退路线：api.fxtwitter.com → api.vxtwitter.com 解析推文媒体（DOM 拿不到时用，如视频帖）。
+
+    返回 (media, 正文文本)。
+    """
+    m = TWEET_RE.search(link or "")
+    if not m:
+        return [], ""
+    user, sid = m.group(1), m.group(2)
+    errs = []
+    for host in API_MEDIA_HOSTS:
+        try:
+            raw = await fetch_bytes(app, f"{host}/{user}/status/{sid}", timeout=45)
+            data = json.loads(raw.decode("utf-8", "ignore")) or {}
+        except Exception as e:                          # noqa: BLE001
+            errs.append(f"{host.split('//')[-1]}: {str(e)[:70]}")
+            continue
+        if "vxtwitter" in host:
+            return parse_vx_tweet(data)
+        return parse_fx_tweet(data.get("tweet") or {})
+    raise RuntimeError("；".join(errs))
 
 
 def chunk_of(seq, size):

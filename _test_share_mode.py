@@ -92,6 +92,34 @@ ck("sniff.jpg", s.sniff_image(b"\xff\xd8\xff\xe0rest"), (".jpg", "image/jpeg"))
 ck("sniff.png", s.sniff_image(b"\x89PNG" + b"\r\n\x1a\n"), (".png", "image/png"))
 ck("sniff.webp", s.sniff_image(b"RIFF\x00\x00\x00\x00WEBPVP8 "), (".webp", "image/webp"))
 
+# ---- api_media 两种 schema 的解析（fxtwitter / vxtwitter 回退）----
+fx = {"text": "hi", "media": {"photos": [{"url": "https://pbs.twimg.com/media/A?name=orig"},
+                                       {"url": "https://pbs.twimg.com/media/B?name=orig"}],
+                              "videos": [{"thumbnail_url": "https://pbs.twimg.com/t.jpg",
+                                          "variants": [{"url": "https://video.twimg.com/v.mp4", "bitrate": 1},
+                                                       {"url": "https://video.twimg.com/v.mp4", "bitrate": 9},
+                                                       {"url": "https://video.twimg.com/x.m3u8", "bitrate": 99}]}]}}
+mp, txt = s.parse_fx_tweet(fx)
+ck("parse_fx.count", len(mp), 3)
+ck("parse_fx.photo", (mp[0].kind, mp[0].url), ("photo", "https://pbs.twimg.com/media/A?name=orig"))
+ck("parse_fx.video", (mp[2].kind, mp[2].url, mp[2].thumb),
+   ("video", "https://video.twimg.com/v.mp4", "https://pbs.twimg.com/t.jpg"))
+ck("parse_fx.text", txt, "hi")
+ck("parse_fx.empty", s.parse_fx_tweet({}), ([], ""))
+vx = {"text": "yo", "media_extended": [
+    {"type": "image", "url": "https://pbs.twimg.com/media/C.jpg"},
+    {"type": "image", "url": "https://pbs.twimg.com/media/D.jpg?name=small"},
+    {"type": "video", "url": "https://video.twimg.com/v.mp4", "thumbnail_url": "https://pbs.twimg.com/t.jpg"},
+    {"type": "gif", "url": "https://video.twimg.com/g.mp4", "thumbnail_url": "https://pbs.twimg.com/g.jpg"}]}
+mp2, txt2 = s.parse_vx_tweet(vx)
+ck("parse_vx.count", len(mp2), 4)
+ck("parse_vx.photo", (mp2[0].kind, mp2[0].url), ("photo", "https://pbs.twimg.com/media/C.jpg"))
+ck("parse_vx.video", (mp2[2].kind, mp2[2].url), ("video", "https://video.twimg.com/v.mp4"))
+ck("parse_vx.gif", (mp2[3].kind, mp2[3].url), ("video", "https://video.twimg.com/g.mp4"))
+ck("parse_vx.text", txt2, "yo")
+ck("parse_vx.empty", s.parse_vx_tweet(None), ([], ""))
+ck("api_hosts.fallback", s.API_MEDIA_HOSTS[0], "https://api.fxtwitter.com")
+
 # ---- 媒体模式配文 ----
 ck("caption.text+link", s.build_caption({}, {}, "https://x.com/u/status/1", "正文"),
    "正文\n\nhttps://x.com/u/status/1")

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.3.4
+// @version      1.3.5
 // @updateURL    http://127.0.0.1:8787/tgshare.user.js
 // @downloadURL  http://127.0.0.1:8787/tgshare.user.js
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
@@ -249,16 +249,11 @@
     return null;
   }
 
-  function mediaOf(article) {
-    var out = { photos: [], video: null, poster: null };
-    if (!article) return out;
-    var link = tweetLink(article) || '';
-    var sid = (String(link).match(/\/status\/(\d+)/) || [])[1] || '';
-    var seen = {};
-
+  // 从 root 元素里抽本条推文（sid）的媒体；out/seen 由调用方共享（多条同 id article 合并去重）
+  function collectMedia(root, sid, out, seen) {
     // ① 权威来源：媒体链接自带 /status/<主推文id>/photo/N —— 引用推文（别的 id）自动被排除
     var byIdx = {};
-    $$('a[href*="/photo/"]', article).forEach(function (a) {
+    $$('a[href*="/photo/"]', root).forEach(function (a) {
       var mm = (a.getAttribute('href') || '').match(/\/status\/(\d+)\/photo\/(\d+)/);
       if (!mm) return;
       if (sid && mm[1] !== sid) return;                  // 属于别的推文（引用/转推）→ 跳过
@@ -276,10 +271,10 @@
 
     // ② 兜底（没有 photo 链接的渲染变体）：扫 pbs 图，靠「嵌套推文自带时间戳链接」排除引用
     var havePhotos = out.photos.length > 0;
-    $$('img[src*="pbs.twimg.com/"]', article).forEach(function (img) {
+    $$('img[src*="pbs.twimg.com/"]', root).forEach(function (img) {
       var src = img.currentSrc || img.getAttribute('src') || '';
       if (!/pbs\.twimg\.com\/(media|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src)) return;
-      if (nestedIn(img, article)) return;
+      if (nestedIn(img, root)) return;
       var key = src.replace(/\?.*$/, '');
       if (/\/media\//.test(src)) {
         if (!havePhotos && !seen[key]) { seen[key] = 1; out.photos.push(origUrl(src)); }
@@ -289,13 +284,45 @@
     });
 
     // ③ 视频直链（X 多为 blob:，拿不到就让中继走 fxtwitter API）
-    $$('video', article).forEach(function (v) {
-      if (out.video || nestedIn(v, article)) return;
+    $$('video', root).forEach(function (v) {
+      if (out.video || nestedIn(v, root)) return;
       var s = v.currentSrc || v.getAttribute('src') || '';
       if (!s) { var sc = v.querySelector('source'); s = (sc && sc.getAttribute('src')) || ''; }
       if (/^https?:\/\/\S+\.mp4/.test(s) || /^https?:\/\/video\.twimg\.com\//.test(s)) out.video = s;
     });
+  }
 
+  function mediaOf(article) {
+    var out = { photos: [], video: null, poster: null };
+    if (!article) return out;
+    var link = tweetLink(article) || '';
+    var sid = (String(link).match(/\/status\/(\d+)/) || [])[1] || '';
+    var seen = {};
+    collectMedia(article, sid, out, seen);
+    // 大图查看器（/photo/N 页面/弹窗）：弹窗里那条推文的 article 不含图片本身（图在弹窗的媒体窗格，
+    // 或背景里同一条推文的另一张 article）。同 status id 的其它 article 有完整图集 → 按 id 合并补齐。
+    if (sid) {
+      $$('article').forEach(function (a) {
+        if (a === article) return;
+        if (a.parentElement && a.parentElement.closest && a.parentElement.closest('article')) return;
+        var s2 = (String(tweetLink(a) || '').match(/\/status\/(\d+)/) || [])[1] || '';
+        if (s2 === sid) collectMedia(a, sid, out, seen);
+      });
+    }
+    // 再兜底：弹窗里正在看的那张大图 —— 只在当前 URL 就是「这条推文的 /photo/N 大图页」时才用
+    // （不看弹窗里的链接：弹窗的回复串里也会有别的推文链接，纯文字推文会误捡别人的图）
+    if (!out.photos.length && !out.video && sid) {
+      var here = (location.pathname.match(/\/status\/(\d+)/) || [])[1] || '';
+      if (here === sid) {
+        $$('[role="dialog"] img[src*="pbs.twimg.com/media/"]').forEach(function (img) {
+          var src = img.currentSrc || img.getAttribute('src') || '';
+          var key = src.replace(/\?.*$/, '');
+          if (!src || seen[key]) return;
+          seen[key] = 1;
+          out.photos.push(origUrl(src));
+        });
+      }
+    }
     // 不再截断：Telegram 单相册上限 10 张由中继负责分多条相册发，页面有几张就传几张
     return out;
   }

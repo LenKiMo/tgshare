@@ -46,7 +46,7 @@
   - `link` **仅链接**：发送前自动转换 `x.com → fixupx.com`、`twitter.com → fxtwitter.com`（可切 fixvx / vxtwitter），Telegram 内显示完整媒体预览
   - `photo` / `album` / `mosaic` **图片 / 原图相册 / 多图拼图**：中继把推文图片下载后直接发出去（原图；**超过 10 张自动分成多条相册**，首条带完整配文、后续条都带原版链接），配文 = 推文正文 + **原版 x.com / twitter.com** 链接；正文超长、无图或下载失败时自动退回「仅链接」，绝不丢消息
   - `caption_text` **配文开关**（`always` / `never` / `auto`）：`always` = 每个媒体消息都带推文正文（正文一律取 `api.fxtwitter.com`，页面抓不到也补上）；`never` = 不带正文、只留原版链接；`auto` = 页面抓到才带（默认）。单个目标可覆盖；悬浮面板里的「配文」一项一键循环切换
-  - 媒体来源优先 **X 页面 DOM**（浏览器已登录 X，图片 URL 就在眼前，不依赖第三方接口）；视频帖或 DOM 取不到时回退 `api.fxtwitter.com`
+  - 媒体来源优先 **X 页面 DOM**（浏览器已登录 X，图片 URL 就在眼前，不依赖第三方接口）；视频帖或 DOM 取不到时回退 `api.fxtwitter.com`（404 再试 `api.vxtwitter.com`）
 - **两种发送通道**：
   - `userbot`（默认）：Telethon 以自己的 Telegram 账号发送，消息与你手动发的一模一样，可发给**任何**聊天（含机器人）
   - `bot`：Bot API token，免登录，消息来自机器人
@@ -170,7 +170,7 @@ cp config.example.json config.json   # Windows: copy config.example.json config.
 
 链接转换规则：`x.com → fixupx.com`（或 fixvx.com），`twitter.com → fxtwitter.com`（或 vxtwitter.com）——只在「仅链接」模式下生效；媒体模式的配文一律用页面上的**原版**链接（可用 `official_domain` 强制 `x.com`）。
 
-**媒体模式怎么取图**：油猴脚本从推文 DOM 里按「媒体链接自带 `/status/<推文id>/photo/N`」定位图片（引用推文里的图 id 不同，天然被排除，不会被误发），拼图交给 `mosaic.fxtwitter.com`；中继把页面上的缩略图地址（`?format=webp&name=large`）重写成原图（`?format=jpg&name=orig`）下载后上传。视频帖取 `api.fxtwitter.com` 的 mp4（>45MB 则退回首帧封面）。发相册时 Telegram 只有第一条消息带配文，这是相册机制本身如此。配文里的正文按「归属推文 id」判定：引用推文（翻译帖很常见）里被引原文的正文与图都会被排除。
+**媒体模式怎么取图**：油猴脚本从推文 DOM 里按「媒体链接自带 `/status/<推文id>/photo/N`」定位图片（引用推文里的图 id 不同，天然被排除，不会被误发），拼图交给 `mosaic.fxtwitter.com`；中继把页面上的缩略图地址（`?format=webp&name=large`）重写成原图（`?format=jpg&name=orig`）下载后上传。视频帖取 `api.fxtwitter.com` 的 mp4（404 时换 `api.vxtwitter.com`；>45MB 则退回首帧封面）。大图查看器（`/photo/N`）里弹窗 `article` 不含图，脚本按推文 id 合并页面上同一条推文的其它 `article` 取全图集（1.3.5）。发相册时 Telegram 只有第一条消息带配文，这是相册机制本身如此。配文里的正文按「归属推文 id」判定：引用推文（翻译帖很常见）里被引原文的正文与图都会被排除。
 
 ## 🔒 安全设计
 
@@ -276,6 +276,10 @@ userbot 模式需要自己的 `api_id/api_hash`——用仓库内置的公共凭
 
 **Q：为什么媒体模式有时还是发了链接？**
 三种情况会自动退回「仅链接」：推文没有图（纯文字/纯转推/已删除）、正文超过 1024 字（Telegram 图片配文上限）、图片下载或上传失败。响应里的 `media_error` 与 `tgshare.log` 都写了原因，消息本身不会丢。
+
+**Q：在 `/photo/1` 这类大图页点分享，为什么只发了 fixupx 链接而不是大图？（1.3.5 修）**
+大图查看器（URL 是 `/…/status/<id>/photo/N`）里，弹窗那条推文的 `article` 只有作者/正文/动作栏，**图片本身在弹窗的媒体窗格里，不在这个 `article` 内**，所以旧版 `mediaOf` 只扫当前 `article` 时一张图都取不到；中继只好去查 `api.fxtwitter.com`，而它对部分 NSFW/限流推文会回 404 → 两条路都空 → 退化发 `fixupx.com` 链接。
+1.3.5 起脚本按**推文状态 id** 把页面上同一条推文的其它 `article`（详情页/时间线背景那张卡片有完整图集）合并进来；仍取不到且当前 URL 就是这条推文的 `/photo/N` 时，再把弹窗里的大图当兜底。中继的 API 回退也加了 **`api.vxtwitter.com` 备用**（fxtwitter 回 404 时自动换它，schema 不同但都解析出原图/视频）。升级后 **F5 刷新 X 页面**即可。
 
 **Q：媒体模式要不要额外的机器人/权限？**
 不用。userbot 模式用自己的账号发，和手动转发没区别；bot 模式下发相册需要机器人在目标频道有**发布消息**权限（编辑/删除不用）。
