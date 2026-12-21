@@ -170,7 +170,7 @@ cp config.example.json config.json   # Windows: copy config.example.json config.
 
 链接转换规则：`x.com → fixupx.com`（或 fixvx.com），`twitter.com → fxtwitter.com`（或 vxtwitter.com）——只在「仅链接」模式下生效；媒体模式的配文一律用页面上的**原版**链接（可用 `official_domain` 强制 `x.com`）。
 
-**媒体模式怎么取图**：油猴脚本从推文 DOM 里按「媒体链接自带 `/status/<推文id>/photo/N`」定位图片（引用推文里的图 id 不同，天然被排除，不会被误发），拼图交给 `mosaic.fxtwitter.com`；中继把页面上的缩略图地址（`?format=webp&name=large`）重写成原图（`?format=jpg&name=orig`）下载后上传。视频帖取 `api.fxtwitter.com` 的 mp4（404 时换 `api.vxtwitter.com`；>45MB 则退回首帧封面）。大图查看器（`/photo/N`）里弹窗 `article` 不含图，脚本按推文 id 合并页面上同一条推文的其它 `article` 取全图集（1.3.5）。发相册时 Telegram 只有第一条消息带配文，这是相册机制本身如此。配文里的正文按「归属推文 id」判定：引用推文（翻译帖很常见）里被引原文的正文与图都会被排除。
+**媒体模式怎么取图**：油猴脚本从推文 DOM 里按「媒体链接自带 `/status/<推文id>/photo/N`」定位图片（引用推文里的图 id 不同，天然被排除，不会被误发），拼图交给 `mosaic.fxtwitter.com`；中继把页面上的缩略图地址（`?format=webp&name=large`）重写成原图（`?format=jpg&name=orig`）下载后上传。视频帖取 `api.fxtwitter.com` 的 mp4（404 时换 `api.vxtwitter.com`；>45MB 则退回首帧封面）。大图查看器（`/photo/N`）里弹窗 `article` 不含图，脚本按推文 id 合并页面上同一条推文的其它 `article` 取全图集（1.3.5）。大图页兜底只取媒体窗格里当前推文的图，弹窗右侧「发现更多」的缩略图（属于别的推文）会被排除（1.3.6）。发相册时 Telegram 只有第一条消息带配文，这是相册机制本身如此。配文里的正文按「归属推文 id」判定：引用推文（翻译帖很常见）里被引原文的正文与图都会被排除。
 
 ## 🔒 安全设计
 
@@ -279,7 +279,7 @@ userbot 模式需要自己的 `api_id/api_hash`——用仓库内置的公共凭
 
 **Q：在 `/photo/1` 这类大图页点分享，为什么只发了 fixupx 链接而不是大图？（1.3.5 修）**
 大图查看器（URL 是 `/…/status/<id>/photo/N`）里，弹窗那条推文的 `article` 只有作者/正文/动作栏，**图片本身在弹窗的媒体窗格里，不在这个 `article` 内**，所以旧版 `mediaOf` 只扫当前 `article` 时一张图都取不到；中继只好去查 `api.fxtwitter.com`，而它对部分 NSFW/限流推文会回 404 → 两条路都空 → 退化发 `fixupx.com` 链接。
-1.3.5 起脚本按**推文状态 id** 把页面上同一条推文的其它 `article`（详情页/时间线背景那张卡片有完整图集）合并进来；仍取不到且当前 URL 就是这条推文的 `/photo/N` 时，再把弹窗里的大图当兜底。中继的 API 回退也加了 **`api.vxtwitter.com` 备用**（fxtwitter 回 404 时自动换它，schema 不同但都解析出原图/视频）。升级后 **F5 刷新 X 页面**即可。
+1.3.5 起脚本按**推文状态 id** 把页面上同一条推文的其它 `article`（详情页/时间线背景那张卡片有完整图集）合并进来；仍取不到且当前 URL 就是这条推文的 `/photo/N` 时，再把弹窗里的大图当兜底。**1.3.6 起这个兜底只认当前推文的图**：弹窗 `[role="dialog"]` 右侧还有「发现更多」/其它推文卡片，缩略图同样是 `pbs.twimg.com/media` 的 `img`（包在 `<a href="/<别人>/status/<别的id>/photo/1">` 里），旧版盲扫整个弹窗会把它们一起发出去（一条 1 张图的推文发出 5 张）——现在优先只取媒体窗格 `[data-testid="swipe-to-dismiss"]` 里的大图，退回扫弹窗时也排除属于别的推文的图（别的推文链接里 / 别的推文 `article` 里）。中继的 API 回退也加了 **`api.vxtwitter.com` 备用**（fxtwitter 回 404 时自动换它，schema 不同但都解析出原图/视频）。升级后 **F5 刷新 X 页面**即可。
 
 **Q：媒体模式要不要额外的机器人/权限？**
 不用。userbot 模式用自己的账号发，和手动转发没区别；bot 模式下发相册需要机器人在目标频道有**发布消息**权限（编辑/删除不用）。

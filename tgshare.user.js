@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TGShare – X 一键分享到 Telegram
 // @namespace    local.tgshare
-// @version      1.3.5
+// @version      1.3.6
 // @updateURL    http://127.0.0.1:8787/tgshare.user.js
 // @downloadURL  http://127.0.0.1:8787/tgshare.user.js
 // @description  X 推文一键分享到 Telegram：仅链接 / 图片 / 原图相册（配文可切换：一律带正文 / 仅链接）；悬浮按钮可拖动并记住位置
@@ -292,6 +292,43 @@
     });
   }
 
+  // 大图查看器「正在看的那张大图」——1.3.6 收紧范围：
+  // 弹窗 [role="dialog"] 里不止当前这张大图，右侧还有「发现更多」/别的推文卡片，缩略图同样是
+  // pbs.twimg.com/media 的 img，但包在 <a href="/<别人>/status/<别的id>/photo/1"> 里。
+  // 旧写法盲扫整个弹窗 → 1 张图的推文发出 5 张（4 张是发现更多的别人的图）。现在：
+  // ① 媒体窗格（[data-testid="swipe-to-dismiss"]）里的大图优先（正在看的这张就在这里）；
+  // ② 没有窗格才退回扫弹窗，但一律排除「属于别的推文」的图：在别的推文链接里，或在别的推文 article 里。
+  function collectViewerMedia(sid, out, seen) {
+    function notMine(img) {
+      var a = img.closest && img.closest('a[href*="/status/"]');
+      if (a) {
+        var mm = (a.getAttribute('href') || '').match(/\/status\/(\d+)/);
+        if (mm && mm[1] !== sid) return true;
+      }
+      var art = img.closest && img.closest('article');
+      if (art) {
+        var s = (String(tweetLink(art) || '').match(/\/status\/(\d+)/) || [])[1] || '';
+        if (s && s !== sid) return true;
+      }
+      return false;
+    }
+    function push(img) {
+      var src = img.currentSrc || img.getAttribute('src') || '';
+      if (!src) return;
+      var key = src.replace(/\?.*$/, '');
+      if (seen[key]) return;
+      seen[key] = 1;
+      out.photos.push(origUrl(src));
+    }
+    var pane = $$('[role="dialog"] [data-testid="swipe-to-dismiss"] img[src*="pbs.twimg.com/media/"]');
+    pane.forEach(function (img) { if (!notMine(img)) push(img); });
+    if (out.photos.length) return;
+    $$('[role="dialog"] img[src*="pbs.twimg.com/media/"]').forEach(function (img) {
+      if (notMine(img)) return;
+      push(img);
+    });
+  }
+
   function mediaOf(article) {
     var out = { photos: [], video: null, poster: null };
     if (!article) return out;
@@ -313,15 +350,7 @@
     // （不看弹窗里的链接：弹窗的回复串里也会有别的推文链接，纯文字推文会误捡别人的图）
     if (!out.photos.length && !out.video && sid) {
       var here = (location.pathname.match(/\/status\/(\d+)/) || [])[1] || '';
-      if (here === sid) {
-        $$('[role="dialog"] img[src*="pbs.twimg.com/media/"]').forEach(function (img) {
-          var src = img.currentSrc || img.getAttribute('src') || '';
-          var key = src.replace(/\?.*$/, '');
-          if (!src || seen[key]) return;
-          seen[key] = 1;
-          out.photos.push(origUrl(src));
-        });
-      }
+      if (here === sid) collectViewerMedia(sid, out, seen);
     }
     // 不再截断：Telegram 单相册上限 10 张由中继负责分多条相册发，页面有几张就传几张
     return out;
